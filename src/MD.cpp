@@ -51,7 +51,11 @@ double L;
 double Tinit;  //2;
 //  Vectors!
 //
-const int MAXPART=5001;
+//  Number of particles of this build: 5000 unless compiled with make N=...
+#ifndef NPART
+#define NPART 5000
+#endif
+const int MAXPART=NPART+1;
 //  Position
 double r[MAXPART][3];
 //  Velocity
@@ -231,7 +235,7 @@ int main(int argc, char *argv[])
     if (rank == 0) scanf("%lf",&rho);
     MPI_Bcast(&rho, 1, MPI_DOUBLE, 0, MPI_COMM_WORLD);
     
-    N = 5000;
+    N = NPART;
     Vol = N/(rho*NA);
     
     Vol /= VolFac;

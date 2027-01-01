@@ -1,20 +1,15 @@
-CC     = gcc
+CC     = mpicxx
 SRC    = src/
-CFLAGS = -O3 -ffast-math -march=native -fopenmp
+CFLAGS = -O3 -ffast-math -march=native
+N      = 5000
 
 .DEFAULT_GOAL = md
 
 md: $(SRC)MD.cpp
-	$(CC) $(CFLAGS) $(SRC)MD.cpp -lm -o md
-
-prof: $(SRC)MD.cpp
-	$(CC) $(CFLAGS) -g -fno-omit-frame-pointer $(SRC)MD.cpp -lm -o md_prof
+	$(CC) $(CFLAGS) -DNPART=$(N) $(SRC)MD.cpp -lm -o md
 
 clean:
-	rm -f ./md ./md_prof
+	rm -f ./md
 
-export OMP_NUM_THREADS ?= 44
-export OMP_PROC_BIND ?= close
-export OMP_PLACES ?= cores
-run: md
-	./md < inputdata.txt
+run:
+	sbatch $(SRC)run.sh

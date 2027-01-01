@@ -6,3 +6,5 @@ perf.data*
 scorep-*
 tmp_*/
 versions/
+/out.o*
+/err.e*
