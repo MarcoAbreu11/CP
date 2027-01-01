@@ -27,7 +27,10 @@
 #include<stdlib.h>
 #include<math.h>
 #include<string.h>
+#include<mpi.h>
 
+//  MPI: id of this process and total number of processes
+int rank, nprocs;
 
 // Number of particles
 int N;
@@ -82,8 +85,14 @@ double MeanSquaredVelocity();
 //  Compute total kinetic energy from particle mass and velocities
 double Kinetic();
 
-int main()
+int main(int argc, char *argv[])
 {
+    MPI_Init(&argc, &argv);
+    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+    MPI_Comm_size(MPI_COMM_WORLD, &nprocs);
+    
+    //  All processes run the same code (SPMD), but only process 0 prints
+    if (rank != 0) freopen("/dev/null", "w", stdout);
     
     //  variable delcarations
     int i;
@@ -98,13 +107,20 @@ int main()
     printf("                  WELCOME TO WILLY P CHEM MD!\n");
     printf("  !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!\n");
     printf("\n  ENTER A TITLE FOR YOUR CALCULATION!\n");
-    scanf("%s",prefix);
+    if (rank == 0) scanf("%s",prefix);
+    MPI_Bcast(prefix, 1000, MPI_CHAR, 0, MPI_COMM_WORLD);
     strcpy(tfn,prefix);
     strcat(tfn,"_traj.xyz");
     strcpy(ofn,prefix);
     strcat(ofn,"_output.txt");
     strcpy(afn,prefix);
     strcat(afn,"_average.txt");
+    //  Only process 0 writes the output files
+    if (rank != 0) {
+        strcpy(tfn,"/dev/null");
+        strcpy(ofn,"/dev/null");
+        strcpy(afn,"/dev/null");
+    }
     
     printf("\n  !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!\n");
     printf("                  TITLE ENTERED AS '%s'\n",prefix);
@@ -136,7 +152,8 @@ int main()
     printf("  FOR KRYPTON, TYPE 'Kr' THEN PRESS 'return' TO CONTINUE\n");
     printf("  FOR XENON,   TYPE 'Xe' THEN PRESS 'return' TO CONTINUE\n");
     printf("  !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!\n");
-    scanf("%s",atype);
+    if (rank == 0) scanf("%s",atype);
+    MPI_Bcast(atype, 10, MPI_CHAR, 0, MPI_COMM_WORLD);
     
     if (strcmp(atype,"He")==0) {
         
@@ -196,7 +213,8 @@ int main()
     printf("\n  YOU WILL NOW ENTER A FEW SIMULATION PARAMETERS\n");
     printf("  !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!\n");
     printf("\n\n  ENTER THE INTIAL TEMPERATURE OF YOUR GAS IN KELVIN\n");
-    scanf("%lf",&Tinit);
+    if (rank == 0) scanf("%lf",&Tinit);
+    MPI_Bcast(&Tinit, 1, MPI_DOUBLE, 0, MPI_COMM_WORLD);
     // Make sure temperature is a positive number!
     if (Tinit<0.) {
         printf("\n  !!!!! ABSOLUTE TEMPERATURE MUST BE A POSITIVE NUMBER!  PLEASE TRY AGAIN WITH A POSITIVE TEMPERATURE!!!\n");
@@ -210,7 +228,8 @@ int main()
     printf("  FOR REFERENCE, NUMBER DENSITY OF AN IDEAL GAS AT STP IS ABOUT 40 moles/m^3\n");
     printf("  NUMBER DENSITY OF LIQUID ARGON AT 1 ATM AND 87 K IS ABOUT 35000 moles/m^3\n");
     
-    scanf("%lf",&rho);
+    if (rank == 0) scanf("%lf",&rho);
+    MPI_Bcast(&rho, 1, MPI_DOUBLE, 0, MPI_COMM_WORLD);
     
     N = 5000;
     Vol = N/(rho*NA);
@@ -359,6 +378,7 @@ int main()
     fclose(tfp);
     fclose(ofp);
     fclose(afp);
+    MPI_Finalize();
     
     return 0;
 }
@@ -420,7 +440,6 @@ double MeanSquaredVelocity() {
     double vz2 = 0;
     double v2;
     
-    #pragma omp parallel for reduction(+:vx2,vy2,vz2)
     for (int i=0; i<N; i++) {
         
         vx2 = vx2 + v[i][0]*v[i][0];
@@ -439,7 +458,6 @@ double MeanSquaredVelocity() {
 double Kinetic() { //Write Function here!  
     
     double kin = 0.;
-    #pragma omp parallel for reduction(+:kin)
     for (int i=0; i<N; i++) {
         
         double v2 = 0.;
@@ -475,15 +493,10 @@ void computeAccelerations() {
         }
     }
 
-    //  a[j] is written by several threads: each thread gets a private copy
-    //  of a (array reduction), summed at the end; Pot is a scalar reduction.
-    //  Reducing the whole array keeps the clause simple and adds just
-    //  one row to each private copy for N = 5000
-    //  Row i has N-1-i pairs (triangular loop): dynamic scheduling balances
-    //  the load (static would give the first thread ~2x the average work);
-    //  chunks of 64 rows cut scheduling requests from ~5000 to ~79 per call
-    #pragma omp parallel for schedule(dynamic,64) reduction(+:a, Pot)
-    for (int i = 0; i < N-1; i++) {   // loop over all distinct pairs i,j
+    //  Each process computes 1 in every nprocs rows (cyclic distribution).
+    //  Row i has N-1-i pairs (triangular loop): cyclic rows balance the load,
+    //  contiguous blocks would give process 0 ~2x the average work
+    for (int i = rank; i < N-1; i += nprocs) {   // loop over this process rows of pairs i,j
         //  position of i and force on i kept in local variables: inside the
         //  j loop the only memory writes are to a[j] (a different row in each
         //  iteration), which allows the compiler to vectorize the j loop
@@ -516,7 +529,13 @@ void computeAccelerations() {
     }
     //  each pair is visited once here, but the original definition sums
     //  over both (i,j) and (j,i), so the total is doubled
-    Epot = 2*Pot;
+    Pot = 2*Pot;
+    
+    //  Every process has only the contributions of its own pairs: sum them.
+    //  All processes need the total a to move the particles (Allreduce);
+    //  only process 0 writes the energy (Reduce)
+    MPI_Allreduce(MPI_IN_PLACE, a, 3*N, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
+    MPI_Reduce(&Pot, &Epot, 1, MPI_DOUBLE, MPI_SUM, 0, MPI_COMM_WORLD);
 }
 
 // returns sum of dv/dt*m/A (aka Pressure) from elastic collisions with walls
@@ -529,7 +548,6 @@ double VelocityVerlet(double dt, int iter, FILE *fp) {
     //computeAccelerations();
     //  Update positions and velocity with current velocity and acceleration
     //printf("  Updated Positions!\n");
-    #pragma omp parallel for
     for (int i=0; i<N; i++) {
         for (int j=0; j<3; j++) {
             r[i][j] += v[i][j]*dt + 0.5*a[i][j]*dt*dt;
@@ -541,7 +559,6 @@ double VelocityVerlet(double dt, int iter, FILE *fp) {
     //  Update accellerations from updated positions
     computeAccelerations();
     //  Update velocity with updated acceleration
-    #pragma omp parallel for
     for (int i=0; i<N; i++) {
         for (int j=0; j<3; j++) {
             v[i][j] += 0.5*a[i][j]*dt;
@@ -549,7 +566,6 @@ double VelocityVerlet(double dt, int iter, FILE *fp) {
     }
     
     // Elastic walls
-    #pragma omp parallel for reduction(+:psum)
     for (int i=0; i<N; i++) {
         for (int j=0; j<3; j++) {
             if (r[i][j]<0.) {
