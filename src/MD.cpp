@@ -32,6 +32,9 @@
 //  MPI: id of this process and total number of processes
 int rank, nprocs;
 
+//  Time (s) spent by this process computing forces and communicating
+double tCalc = 0., tComm = 0.;
+
 // Number of particles
 int N;
 
@@ -94,6 +97,7 @@ int main(int argc, char *argv[])
     MPI_Init(&argc, &argv);
     MPI_Comm_rank(MPI_COMM_WORLD, &rank);
     MPI_Comm_size(MPI_COMM_WORLD, &nprocs);
+    double tStart = MPI_Wtime();
     
     //  All processes run the same code (SPMD), but only process 0 prints
     if (rank != 0) freopen("/dev/null", "w", stdout);
@@ -382,6 +386,16 @@ int main(int argc, char *argv[])
     fclose(tfp);
     fclose(ofp);
     fclose(afp);
+    //  Minimum, mean and maximum time over all processes
+    double t[3] = {MPI_Wtime() - tStart, tCalc, tComm};
+    double tMin[3], tSum[3], tMax[3];
+    MPI_Reduce(t, tMin, 3, MPI_DOUBLE, MPI_MIN, 0, MPI_COMM_WORLD);
+    MPI_Reduce(t, tSum, 3, MPI_DOUBLE, MPI_SUM, 0, MPI_COMM_WORLD);
+    MPI_Reduce(t, tMax, 3, MPI_DOUBLE, MPI_MAX, 0, MPI_COMM_WORLD);
+    
+    const char *name[3] = {"total", "calc", "comm"};
+    printf("\n  TIMES (s)  processes = %i  N = %i\n", nprocs, N);
+    for (i=0; i<3; i++) printf("  %-6s min %9.4f  mean %9.4f  max %9.4f\n", name[i], tMin[i], tSum[i]/nprocs, tMax[i]);
     MPI_Finalize();
     
     return 0;
@@ -490,6 +504,7 @@ double Kinetic() { //Write Function here!
 //   stored in Epot (replaces the former Potential() function).
 void computeAccelerations() {
     double Pot = 0.;
+    double t0 = MPI_Wtime();
     
     for (int i = 0; i < N; i++) {  // set all accelerations to zero
         for (int k = 0; k < 3; k++) {
@@ -534,12 +549,15 @@ void computeAccelerations() {
     //  each pair is visited once here, but the original definition sums
     //  over both (i,j) and (j,i), so the total is doubled
     Pot = 2*Pot;
+    double t1 = MPI_Wtime();
     
     //  Every process has only the contributions of its own pairs: sum them.
     //  All processes need the total a to move the particles (Allreduce);
     //  only process 0 writes the energy (Reduce)
     MPI_Allreduce(MPI_IN_PLACE, a, 3*N, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
     MPI_Reduce(&Pot, &Epot, 1, MPI_DOUBLE, MPI_SUM, 0, MPI_COMM_WORLD);
+    tCalc += t1 - t0;
+    tComm += MPI_Wtime() - t1;
 }
 
 // returns sum of dv/dt*m/A (aka Pressure) from elastic collisions with walls
